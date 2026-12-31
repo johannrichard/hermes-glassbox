@@ -191,7 +191,27 @@ def register(ctx) -> None:
 
     ctx.register_hook("pre_llm_call", _pre_llm_call)
     ctx.register_hook("on_steer_drained", _on_steer_drained)
+    def _on_session_reset(
+        session_id: str = "",
+        old_session_id: str = "",
+        new_session_id: str = "",
+        **_: object,
+    ):
+        try:
+            target = str(old_session_id or session_id or "").strip()
+            if not target or (new_session_id and target == str(new_session_id).strip() and not old_session_id):
+                return None
+            from .grants import GrantStore
+
+            removed = GrantStore(data).clear(target)
+            if removed:
+                logger.debug("Glassbox cleared %d grant(s) on session reset", removed)
+        except Exception:
+            logger.debug("Glassbox on_session_reset hook failed", exc_info=True)
+        return None
+
     ctx.register_hook("on_session_delete", _on_session_delete)
+    ctx.register_hook("on_session_reset", _on_session_reset)
 
     def _report_tool(args, **kwargs):
         # The audit's session id is the terminal task id, not the chat session id;

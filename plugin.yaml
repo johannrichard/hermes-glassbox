@@ -25,6 +25,7 @@ provides_hooks:
   - pre_llm_call
   - on_steer_drained
   - on_session_delete
+  - on_session_reset
 config_schema:
   network:
     type: bool

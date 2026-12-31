@@ -432,3 +432,66 @@ def test_clear_deleted_sessions_handles_single_bulk_and_prefixed_ids(tmp_path):
     # Unrelated session stays intact.
     assert len(store.list("session-keep")) == 1
 
+
+def test_register_wires_session_lifecycle_hooks_and_clears_grants(tmp_path, monkeypatch):
+    pytest.importorskip("agent.terminal_env_provider")
+    import importlib.util
+    from glassbox import cli
+
+    init_path = Path(__file__).resolve().parents[1] / "__init__.py"
+    spec = importlib.util.spec_from_file_location("glassbox._plugin_init_test", init_path)
+    assert spec is not None and spec.loader is not None
+    glassbox = importlib.util.module_from_spec(spec)
+    glassbox.__package__ = "glassbox"
+    spec.loader.exec_module(glassbox)
+
+    data_dir = tmp_path / "data"
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    monkeypatch.setattr(cli, "data_dir", lambda: data_dir)
+
+    hooks: dict[str, object] = {}
+
+    class FakeCtx:
+        def get_config(self, key, default=None):
+            return default
+
+        def register_terminal_environment_provider(self, provider):
+            pass
+
+        def register_hook(self, name, fn):
+            hooks[name] = fn
+
+        def register_tool(self, **kwargs):
+            pass
+
+        def register_command(self, *args, **kwargs):
+            pass
+
+        def register_cli_command(self, **kwargs):
+            pass
+
+        def register_skill(self, *args, **kwargs):
+            pass
+
+    glassbox.register(FakeCtx())
+    assert {"on_session_delete", "on_session_reset"} <= set(hooks)
+    assert "on_session_finalize" not in hooks
+
+    store = GrantStore(data_dir)
+    store.add("old-s", str(shared), denied_paths=(), mode="ro")
+    store.add("new-s", str(shared), denied_paths=(), mode="ro")
+    store.add("del-s", str(shared), denied_paths=(), mode="ro")
+    store.add("keep-s", str(shared), denied_paths=(), mode="ro")
+
+    # Reset clears old_session_id only, leaving new_session_id intact.
+    hooks["on_session_reset"](session_id="new-s", old_session_id="old-s", new_session_id="new-s")
+    assert store.list("old-s") == ()
+    assert len(store.list("new-s")) == 1
+
+    # Delete clears the deleted session.
+    hooks["on_session_delete"](session_id="del-s", reason="delete")
+    assert store.list("del-s") == ()
+
+    # Unrelated sessions stay intact.
+    assert len(store.list("keep-s")) == 1
