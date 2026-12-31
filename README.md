@@ -119,6 +119,7 @@ plugins:
         write_paths: []         # extra absolute paths to write
         deny_paths: []          # extra paths to deny
         audit: true             # record command metadata and blocked paths
+        auto_share_attachments: false  # auto-grant @file:/@folder: refs read-only
 ```
 
 Example: let a project read a sibling design-assets folder and reach the network for a
@@ -130,6 +131,12 @@ hermes config set plugins.entries.glassbox.settings.network true
 ```
 
 Changes apply to the next command; no restart is needed.
+
+When `auto_share_attachments` is `true`, Glassbox reads `@file:` and `@folder:`
+references from user messages via `pre_llm_call` and `on_steer_drained` (plus
+`create_environment(granted_paths=...)`) and grants valid targets read-only for
+that session. It skips expansion footers, fenced code blocks, unsafe roots, and
+denied paths, and never downgrades an existing `rw` grant.
 
 ## Inspect
 
@@ -150,12 +157,19 @@ Inside a session:
 /glassbox verify
 /glassbox report
 /glassbox profile
+/glassbox grant <path> [ro|rw]   # grant a folder or file for this session (default: ro)
+/glassbox grants                 # list active grants for this session
+/glassbox revoke <path|all>      # revoke one or all grants for this session
 ```
+
+Session grants apply only to the current session, update `profile.sb` on the next
+command, and clear on session cleanup. Single-file grants use Seatbelt `literal`
+rules; folders use `subpath` rules.
 
 The agent also gets three tools:
 
 - **`glassbox_report`** — commands, exit codes, blocked paths, network blocks.
-- **`glassbox_policy`** — the active policy and exact profile for a directory.
+- **`glassbox_policy`** — the active policy and exact profile for a directory (accepts optional `session_id` to include session grants).
 - **`glassbox_verify`** — the self-test, as structured JSON.
 
 ## How it works

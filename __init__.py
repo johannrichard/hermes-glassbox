@@ -43,7 +43,7 @@ def _prune_stale_sandboxes(root: Path, max_age_hours: float = 24.0) -> None:
 
 
 def _slash(raw_args: str, **kwargs) -> str:
-    """Handle ``/glassbox [status|verify|report|profile]`` inside a session."""
+    """Handle ``/glassbox [status|verify|report|profile|grant|grants|revoke]`` inside a session."""
     from .audit import AuditLog, render_text
     from .cli import active_backend, data_dir as _data_dir, settings as read_settings
     from .policy import build_policy
@@ -79,8 +79,42 @@ def _slash(raw_args: str, **kwargs) -> str:
         return render_text(entries, limit=20)
     if sub == "profile":
         cwd = parts[1] if len(parts) > 1 else os.getcwd()
-        return build_policy(cwd, read_settings(), scratch=data / "policy-preview").render()
-    return "usage: /glassbox [status|verify|report|profile [cwd]]"
+        sid = str(kwargs.get("session_id") or kwargs.get("task_id") or "").strip()
+        from .grants import GrantStore
+
+        grants = GrantStore(data).list(sid) if sid else ()
+        return build_policy(cwd, read_settings(), scratch=data / "policy-preview", session_grants=grants).render()
+    if sub in {"grant", "grants", "revoke"}:
+        from .grants import GrantStore
+
+        sid = str(kwargs.get("session_id") or kwargs.get("task_id") or "default").strip() or "default"
+        store = GrantStore(data)
+        if sub == "grants":
+            entries = store.list(sid)
+            if not entries:
+                return f"No active session grants for {sid}."
+            lines = [f"Session grants for {sid}:"]
+            for g in entries:
+                lines.append(f"  - {g.path} ({g.mode}, {g.kind}, source={g.source}, added={g.added_at})")
+            return "\n".join(lines)
+        if sub == "grant":
+            if len(parts) < 2:
+                return "usage: /glassbox grant <path> [ro|rw]"
+            mode = parts[2].lower() if len(parts) > 2 else "ro"
+            base = build_policy(os.getcwd(), read_settings(), scratch=data / "policy-preview")
+            try:
+                grant = store.add(sid, parts[1], denied_paths=base.denied, mode=mode, source="command")
+            except ValueError as exc:
+                return f"Grant refused: {exc}"
+            return f"Granted {grant.path} ({grant.mode}, {grant.kind}) for session {sid}."
+        if len(parts) < 2:
+            return "usage: /glassbox revoke <path|all>"
+        if parts[1].lower() == "all":
+            count = store.clear(sid)
+            return f"Revoked {count} grant(s) for session {sid}."
+        removed = store.remove(sid, parts[1])
+        return f"Revoked {parts[1]} for session {sid}." if removed else f"No matching grant for {parts[1]} in session {sid}."
+    return "usage: /glassbox [status|verify|report|profile [cwd]|grant <path> [ro|rw]|grants|revoke <path|all>]"
 
 
 def register(ctx) -> None:
@@ -101,8 +135,39 @@ def register(ctx) -> None:
     _prune_stale_sandboxes(data)
 
     provider = GlassboxProvider(settings=read_settings, data_dir=data)
+    def _auto_grant_from_message(sid: str, message: object) -> None:
+        try:
+            cfg = read_settings()
+            if not cfg.get("auto_share_attachments", False):
+                return
+            from .grants import apply_auto_grants
+            from .policy import build_policy
+
+            base = build_policy(os.getcwd(), cfg, scratch=data / "policy-preview")
+            apply_auto_grants(
+                data_dir=data,
+                session_id=sid,
+                user_message=message,
+                enabled=True,
+                denied_paths=base.denied,
+            )
+        except Exception:
+            logger.debug("Glassbox auto-grant hook failed", exc_info=True)
+
+    def _pre_llm_call(session_id: str = "", task_id: str = "", user_message: object = "", **_: object):
+        sid = str(task_id or session_id or "").strip()
+        _auto_grant_from_message(sid, user_message)
+        return None
+
+    def _on_steer_drained(session_id: str = "", text: object = "", **_: object):
+        sid = str(session_id or "").strip()
+        _auto_grant_from_message(sid, text)
+        return None
+
     ctx.register_terminal_environment_provider(provider)
     ctx.register_hook("pre_tool_call", pre_tool_call)
+    ctx.register_hook("pre_llm_call", _pre_llm_call)
+    ctx.register_hook("on_steer_drained", _on_steer_drained)
 
     def _report_tool(args, **kwargs):
         # The audit's session id is the terminal task id, not the chat session id;

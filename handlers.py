@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .audit import AuditLog, summarize
+from .grants import GrantStore
 from .policy import build_policy
 from .verify import checks_ok, run_checks
 
@@ -60,12 +61,14 @@ def policy(args: Mapping[str, Any], *, data_dir: Path, settings: Mapping[str, An
     from .provider import resolve_workspace
 
     cwd = str(args.get("cwd") or os.getcwd())
+    sid = str(args.get("session_id") or "").strip()
     workspace = resolve_workspace(cwd)
     fallback = workspace is None
     if fallback:
         workspace = Path(data_dir) / "policy-preview"
     scratch = Path(data_dir) / "policy-preview"
-    built = build_policy(workspace, settings, scratch=scratch)
+    grants = GrantStore(data_dir).list(sid) if sid else ()
+    built = build_policy(workspace, settings, scratch=scratch, session_grants=grants)
     return _dumps({
         "ok": True,
         "active_backend": _active_backend(),

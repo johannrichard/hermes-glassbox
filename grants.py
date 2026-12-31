@@ -1,0 +1,344 @@
+"""Session-scoped, revocable folder and file grants for Glassbox.
+
+Grants live in ``<data_dir>/grants.json`` (mode 0600, atomic replace) keyed by
+``session_id`` (``task_id``). Loading fails closed: a missing, malformed, or
+corrupt store yields no grants instead of widening access or crashing tools.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import tempfile
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable, Mapping
+
+_VALID_MODES = frozenset({"ro", "rw"})
+_VALID_KINDS = frozenset({"file", "dir"})
+_VALID_SOURCES = frozenset({"command", "kwarg", "hook"})
+logger = logging.getLogger(__name__)
+
+# Mirrors agent/context_references.py REFERENCE_PATTERN / _FILE_VALUE_PATTERN.
+_QUOTED_VALUE = r'(?:`[^`\n]+`|"[^"\n]+"|\'[^\'\n]+\')'
+_PATH_REF_RE = re.compile(
+    rf"(?<![\w/])@(?P<kind>file|folder):(?P<value>{_QUOTED_VALUE}(?::\d+(?:-\d+)?)?|\S+)"
+)
+_FILE_VALUE_RE = re.compile(
+    r'^(?:(?P<quote>`|"|\')(?P<qpath>.+?)(?P=quote)|(?P<path>.+?))(?::(?P<start>\d+)(?:-(?P<end>\d+))?)?$'
+)
+_EXPANSION_FOOTER_RE = re.compile(r"(?:^|\n)--- (?:Attached Context|Context Warnings) ---")
+_FENCED_CODE_RE = re.compile(r"```.*?```", re.DOTALL)
+_TRAILING_PUNCTUATION = ",.;!?"
+_UNSAFE_ROOTS = frozenset({
+    Path("/"), Path("/Users"), Path("/Volumes"), Path("/System"), Path("/Library"),
+    Path("/Applications"), Path("/private"), Path("/usr"), Path("/bin"), Path("/sbin"),
+    Path("/etc"), Path("/var"),
+})
+
+
+@dataclass(frozen=True)
+class Grant:
+    """One validated session grant resolved to its realpath."""
+
+    path: Path
+    mode: str
+    kind: str
+    added_at: str
+    source: str = "command"
+
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "path": str(self.path),
+            "mode": self.mode,
+            "kind": self.kind,
+            "added_at": self.added_at,
+            "source": self.source,
+        }
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _is_relative_to(path: Path, parent: Path) -> bool:
+    try:
+        path.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def _is_unsafe_grant_root(resolved: Path) -> bool:
+    """Refuse system roots, user home directories, and ancestors of home."""
+    if resolved in _UNSAFE_ROOTS:
+        return True
+    home = Path(os.path.realpath(os.path.expanduser("~")))
+    if _is_relative_to(home, resolved):
+        return True
+    return resolved.parent in {Path("/Users"), Path("/home")}
+
+
+def validate_grant_path(
+    raw_path: str | os.PathLike[str],
+    *,
+    denied_paths: Iterable[Path] = (),
+    mode: str = "ro",
+    source: str = "command",
+) -> Grant:
+    """Validate and normalize a requested grant path.
+
+    Resolves symlinks before checking unsafe roots and denied subtrees so a link
+    cannot point into ``~/.ssh``, ``~/.hermes``, or shell startup files.
+    """
+    text = str(raw_path)
+    if not text.strip() or "\x00" in text or "\n" in text or "\r" in text:
+        raise ValueError("Grant path is empty or contains invalid control characters")
+    if mode not in _VALID_MODES:
+        raise ValueError(f"Invalid grant mode {mode!r}; expected 'ro' or 'rw'")
+    if source not in _VALID_SOURCES:
+        raise ValueError(f"Invalid grant source {source!r}")
+
+    expanded = Path(os.path.expanduser(text))
+    if not expanded.exists():
+        raise ValueError(f"Grant path does not exist: {expanded}")
+    resolved = Path(os.path.realpath(str(expanded)))
+    if _is_unsafe_grant_root(resolved):
+        raise ValueError(f"Refusing unsafe grant root: {resolved}")
+    for denied in denied_paths:
+        denied_resolved = Path(os.path.realpath(str(denied)))
+        if _is_relative_to(resolved, denied_resolved):
+            raise ValueError(f"Grant path is inside denied root {denied_resolved}: {resolved}")
+    if not resolved.exists():
+        raise ValueError(f"Grant target does not exist: {resolved}")
+    kind = "dir" if resolved.is_dir() else "file"
+    return Grant(path=resolved, mode=mode, kind=kind, added_at=_now_iso(), source=source)
+
+
+def grants_fingerprint(grants: Iterable[Grant]) -> str:
+    """Stable digest of active session grants for detecting mid-session updates."""
+    items = sorted((str(g.path), g.mode, g.kind) for g in grants)
+    return hashlib.sha256(json.dumps(items).encode("utf-8")).hexdigest()[:16]
+
+
+def _parse_grant(raw: Any) -> Grant | None:
+    if not isinstance(raw, Mapping):
+        return None
+    path_val = raw.get("path")
+    mode = raw.get("mode")
+    kind = raw.get("kind")
+    added_at = raw.get("added_at")
+    source = raw.get("source", "command")
+    if (
+        not isinstance(path_val, str)
+        or not path_val.strip()
+        or "\x00" in path_val
+        or "\n" in path_val
+        or mode not in _VALID_MODES
+        or kind not in _VALID_KINDS
+        or not isinstance(added_at, str)
+        or source not in _VALID_SOURCES
+    ):
+        return None
+    return Grant(path=Path(path_val), mode=mode, kind=kind, added_at=added_at, source=source)
+
+
+class GrantStore:
+    """Atomic, fail-closed JSON store of session-scoped grants."""
+
+    def __init__(self, data_dir: Path | str):
+        self.data_dir = Path(data_dir)
+        self.path = self.data_dir / "grants.json"
+
+    def load(self) -> dict[str, tuple[Grant, ...]]:
+        """Read all valid grants, returning an empty mapping on any error."""
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        out: dict[str, tuple[Grant, ...]] = {}
+        for session_id, entries in raw.items():
+            if not isinstance(session_id, str) or not isinstance(entries, list):
+                continue
+            parsed: list[Grant] = []
+            for item in entries:
+                grant = _parse_grant(item)
+                if grant is not None:
+                    parsed.append(grant)
+            if parsed:
+                out[session_id] = tuple(parsed)
+        return out
+
+    def _save(self, data: Mapping[str, Iterable[Grant]]) -> None:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        payload = {
+            sid: [g.as_dict() for g in entries]
+            for sid, entries in data.items()
+        }
+        payload = {sid: entries for sid, entries in payload.items() if entries}
+        encoded = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        fd, tmp_name = tempfile.mkstemp(dir=self.data_dir, prefix=".grants.", suffix=".tmp")
+        tmp_path = Path(tmp_name)
+        try:
+            os.chmod(tmp_path, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(encoded)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, self.path)
+            os.chmod(self.path, 0o600)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+
+    def list(self, session_id: str) -> tuple[Grant, ...]:
+        if not session_id:
+            return ()
+        return self.load().get(session_id, ())
+
+    def add(
+        self,
+        session_id: str,
+        raw_path: str | os.PathLike[str],
+        *,
+        denied_paths: Iterable[Path] = (),
+        mode: str = "ro",
+        source: str = "command",
+    ) -> Grant:
+        if not session_id:
+            raise ValueError("session_id is required")
+        grant = validate_grant_path(raw_path, denied_paths=denied_paths, mode=mode, source=source)
+        data = self.load()
+        existing = [g for g in data.get(session_id, ()) if g.path != grant.path]
+        existing.append(grant)
+        data[session_id] = tuple(existing)
+        self._save(data)
+        return grant
+
+    def remove(self, session_id: str, raw_path: str | os.PathLike[str]) -> bool:
+        if not session_id:
+            return False
+        target = Path(os.path.realpath(os.path.expanduser(str(raw_path))))
+        data = self.load()
+        current = data.get(session_id, ())
+        kept = tuple(g for g in current if g.path != target)
+        if len(kept) == len(current):
+            return False
+        if kept:
+            data[session_id] = kept
+        else:
+            data.pop(session_id, None)
+        self._save(data)
+        return True
+
+    def clear(self, session_id: str) -> int:
+        if not session_id:
+            return 0
+        data = self.load()
+        removed = len(data.pop(session_id, ()))
+        if removed:
+            self._save(data)
+        return removed
+
+    def fingerprint(self, session_id: str) -> str:
+        return grants_fingerprint(self.list(session_id))
+
+
+def _user_text(user_message: Any) -> str:
+    if isinstance(user_message, str):
+        return user_message
+    if isinstance(user_message, list):
+        parts = [
+            item["text"]
+            for item in user_message
+            if isinstance(item, Mapping) and item.get("type") == "text" and isinstance(item.get("text"), str)
+        ]
+        return "\n".join(parts)
+    return ""
+
+
+def _strip_ref_value(kind: str, raw_value: str) -> str:
+    cleaned = raw_value.rstrip(_TRAILING_PUNCTUATION)
+    if not cleaned:
+        return ""
+    match = _FILE_VALUE_RE.match(cleaned)
+    if match:
+        if match.group("qpath"):
+            return match.group("qpath")
+        if kind == "file" and match.group("path"):
+            return match.group("path")
+    return cleaned
+
+
+def extract_path_refs(user_message: Any) -> list[str]:
+    """Extract deduplicated ``@file:`` / ``@folder:`` targets from a user message.
+
+    Truncates before expansion footers (``--- Attached Context ---`` and
+    ``--- Context Warnings ---``) and ignores fenced code blocks so injected or
+    quoted text cannot trigger automatic grants.
+    """
+    text = _user_text(user_message)
+    if not text or "@" not in text:
+        return []
+    footer = _EXPANSION_FOOTER_RE.search(text)
+    if footer:
+        text = text[:footer.start()]
+    text = _FENCED_CODE_RE.sub("", text)
+    seen: set[str] = set()
+    out: list[str] = []
+    for match in _PATH_REF_RE.finditer(text):
+        value = _strip_ref_value(match.group("kind"), match.group("value"))
+        if not value or value in seen:
+            continue
+        seen.add(value)
+        out.append(value)
+    return out
+
+
+def apply_auto_grants(
+    *,
+    data_dir: Path | str,
+    session_id: str,
+    user_message: Any,
+    enabled: bool,
+    denied_paths: Iterable[Path] | None = None,
+) -> tuple[Grant, ...]:
+    """Grant validated ``ro`` access for ``@file:``/``@folder:`` refs in one message.
+
+    Never raises, never downgrades an existing ``rw`` grant, and does not touch
+    ``grants.json`` when disabled or when no valid refs are present. When
+    ``denied_paths`` is omitted, the default secret and persistence paths are used.
+    """
+    if not enabled or not session_id:
+        return ()
+    refs = extract_path_refs(user_message)
+    if not refs:
+        return ()
+    if denied_paths is None:
+        from .policy import build_policy
+
+        denied_paths = build_policy(Path.cwd(), {}).denied
+    store = GrantStore(data_dir)
+    existing_rw = {g.path for g in store.list(session_id) if g.mode == "rw"}
+    added: list[Grant] = []
+    for ref in refs:
+        try:
+            candidate = validate_grant_path(ref, denied_paths=denied_paths, mode="ro", source="hook")
+        except ValueError as exc:
+            logger.info("Glassbox skipped auto-grant ref %r: %s", ref, exc)
+            continue
+        if candidate.path in existing_rw:
+            continue
+        try:
+            grant = store.add(session_id, candidate.path, denied_paths=denied_paths, mode="ro", source="hook")
+        except ValueError as exc:
+            logger.info("Glassbox skipped auto-grant ref %r: %s", ref, exc)
+            continue
+        added.append(grant)
+    return tuple(added)

@@ -64,3 +64,20 @@ def test_action_for_returns_an_actionable_block(tmp_path):
     assert "read_paths" in action["message"]
     assert _action_for("read_file", {"path": str(policy.workspace / "ok.txt")}, policy) is None
     assert _action_for("terminal", {"command": "pwd"}, policy) is None
+
+
+def test_session_grants_allow_read_or_write_in_preflight(tmp_path):
+    from glassbox.grants import Grant
+
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    shared = Path.home() / "Documents" / "glassbox-preflight-grant"
+    target = shared / "data.txt"
+
+    ro_grant = Grant(path=shared, mode="ro", kind="dir", added_at="2026-12-31T00:00:00+00:00", source="command")
+    policy_ro = build_policy(workspace, {}, scratch=tmp_path / "scratch", session_grants=(ro_grant,))
+    assert not is_blocked(target, policy_ro, write=False)
+    assert is_blocked(target, policy_ro, write=True)
+
+    policy_other = build_policy(workspace, {}, scratch=tmp_path / "scratch", session_grants=())
+    assert is_blocked(target, policy_other, write=False)

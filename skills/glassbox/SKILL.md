@@ -31,10 +31,18 @@ same path or try to copy the file somewhere else to get around it.
 1. Call `glassbox_policy` for the working directory to see what is allowed.
 2. Call `glassbox_report` to see the blocked path and the command that requested it.
 3. Tell the user plainly what was blocked and why.
-4. If the access is legitimate, ask the user to add an explicit allowance:
+4. For temporary access during one session, ask the user to grant it:
+   - `/glassbox grant <path> [ro|rw]` (defaults to `ro`; single files use `literal`, folders use `subpath`).
+   - `/glassbox grants` lists active grants for this session.
+   - `/glassbox revoke <path|all>` removes them; cleanup clears all session grants.
+5. For persistent access across sessions, ask the user to add an explicit allowance:
    `hermes config set plugins.entries.glassbox.settings.read_paths '["~/path"]'`
    (or `write_paths`). Do not edit the generated profile.
-5. Changing `network`, `allow_home` or the path lists takes effect on the next command.
+6. Set `auto_share_attachments: true` (default `false`) to grant `@file:` and `@folder:`
+   references in user messages read-only for the session via `pre_llm_call` and
+   `on_steer_drained`. Expansion footers, fenced code blocks, unsafe roots, and denied
+   paths stay blocked, and existing `rw` grants keep `rw`.
+7. Changing settings or session grants takes effect on the next command.
 
 ## Verifying the sandbox
 

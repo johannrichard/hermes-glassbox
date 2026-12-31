@@ -49,8 +49,8 @@ def is_blocked(path: Path, policy: SandboxPolicy, *, write: bool) -> bool:
     if _under(path, policy.denied):
         return True
     if write:
-        return not _under(path, policy.write_paths)
-    if _under(path, policy.read_paths):
+        return not (_under(path, policy.write_paths) or path in policy._grant_write_files)
+    if _under(path, policy.read_paths) or path in policy._grant_read_files:
         return False
     # The profile keeps the system readable, but hides every user home and
     # external volume unless the workspace/allow-list re-allows a subtree.
@@ -103,10 +103,16 @@ def pre_tool_call(tool_name: str = "", args: dict | None = None,
             # built from ~ would disagree with the kernel. Let the kernel decide.
             logger.debug("Glassbox preflight skipped: cwd is not a safe workspace")
             return None
+        from .grants import GrantStore
+
+        data = data_dir()
+        sid = str(session_id or task_id or "").strip()
+        grants = GrantStore(data).list(sid) if sid else ()
         policy = build_policy(
             workspace,
             settings(),
-            scratch=data_dir() / "preflight-scratch",
+            scratch=data / "preflight-scratch",
+            session_grants=grants,
         )
         action = _action_for(tool_name, args or {}, policy)
         if action is not None:
