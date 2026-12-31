@@ -174,8 +174,24 @@ def register(ctx) -> None:
 
     ctx.register_terminal_environment_provider(provider)
     ctx.register_hook("pre_tool_call", pre_tool_call)
+    def _on_session_delete(
+        session_id: str = "",
+        deleted_ids: list[str] | tuple[str, ...] | None = None,
+        **_: object,
+    ):
+        try:
+            from .grants import clear_deleted_sessions
+
+            removed = clear_deleted_sessions(data, session_id=session_id, deleted_ids=deleted_ids)
+            if removed:
+                logger.debug("Glassbox cleared %d grant(s) on session delete", removed)
+        except Exception:
+            logger.debug("Glassbox on_session_delete hook failed", exc_info=True)
+        return None
+
     ctx.register_hook("pre_llm_call", _pre_llm_call)
     ctx.register_hook("on_steer_drained", _on_steer_drained)
+    ctx.register_hook("on_session_delete", _on_session_delete)
 
     def _report_tool(args, **kwargs):
         # The audit's session id is the terminal task id, not the chat session id;

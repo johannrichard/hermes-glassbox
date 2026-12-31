@@ -438,3 +438,32 @@ def apply_auto_grants(
             continue
         added.append(grant)
     return tuple(added)
+
+
+def clear_deleted_sessions(
+    data_dir: Path | str,
+    *,
+    session_id: str = "",
+    deleted_ids: Iterable[str] | None = None,
+) -> int:
+    """Remove grants for sessions reported by Hermes's ``on_session_delete`` hook.
+
+    Bulk deletes and auto-prune sweeps pass all removed ids in ``deleted_ids``;
+    single deletes pass ``session_id``. Returns the number of grants removed.
+    """
+    candidates: list[str] = []
+    if session_id:
+        candidates.append(str(session_id))
+    if deleted_ids:
+        candidates.extend(str(item) for item in deleted_ids if isinstance(item, str) and item)
+    if not candidates:
+        return 0
+    store = GrantStore(data_dir)
+    removed = 0
+    seen: set[str] = set()
+    for sid in candidates:
+        if sid in seen:
+            continue
+        seen.add(sid)
+        removed += store.clear(sid)
+    return removed

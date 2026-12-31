@@ -406,3 +406,29 @@ def test_handlers_report_includes_all_current_grants(tmp_path):
 
     one_payload = json.loads(report({"session_id": "session-a"}, data_dir=data_dir))
     assert list(one_payload["grants"].keys()) == ["session-a"]
+
+
+def test_clear_deleted_sessions_handles_single_bulk_and_prefixed_ids(tmp_path):
+    from glassbox.grants import clear_deleted_sessions
+
+    data_dir = tmp_path / "data"
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    store = GrantStore(data_dir)
+    store.add("session-one", str(shared), denied_paths=(), mode="ro")
+    store.add("session-two", str(shared), denied_paths=(), mode="ro")
+    store.add("session-three", str(shared), denied_paths=(), mode="rw")
+    store.add("session-keep", str(shared), denied_paths=(), mode="ro")
+
+    # Single delete using gateway-prefixed id clears matching bare key.
+    assert clear_deleted_sessions(data_dir, session_id="session:agent:main:local:dm:session-one") == 1
+    assert store.list("session-one") == ()
+
+    # Bulk auto-prune sweep passes all deleted ids in deleted_ids.
+    assert clear_deleted_sessions(data_dir, session_id="session-two", deleted_ids=["session-two", "session-three"]) == 2
+    assert store.list("session-two") == ()
+    assert store.list("session-three") == ()
+
+    # Unrelated session stays intact.
+    assert len(store.list("session-keep")) == 1
+
