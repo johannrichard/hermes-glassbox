@@ -85,9 +85,10 @@ def _slash(raw_args: str, **kwargs) -> str:
         grants = GrantStore(data).list(sid) if sid else ()
         return build_policy(cwd, read_settings(), scratch=data / "policy-preview", session_grants=grants).render()
     if sub in {"grant", "grants", "revoke"}:
-        from .grants import GrantStore
+        from .grants import GrantStore, canonical_session_key, parse_grant_command_args
 
-        sid = str(kwargs.get("session_id") or kwargs.get("task_id") or "default").strip() or "default"
+        raw_sid = str(kwargs.get("session_id") or kwargs.get("task_id") or "default").strip() or "default"
+        sid = canonical_session_key(raw_sid) or "default"
         store = GrantStore(data)
         if sub == "grants":
             entries = store.list(sid)
@@ -99,11 +100,14 @@ def _slash(raw_args: str, **kwargs) -> str:
             return "\n".join(lines)
         if sub == "grant":
             if len(parts) < 2:
-                return "usage: /glassbox grant <path> [ro|rw]"
-            mode = parts[2].lower() if len(parts) > 2 else "ro"
+                return "usage: /glassbox grant <path|@folder:<path>|@file:<path>> [ro|rw]"
+            raw_target = raw_args.split(None, 1)[1] if raw_args.strip().startswith(sub) else " ".join(parts[1:])
+            target, mode = parse_grant_command_args(raw_target)
+            if not target:
+                return "usage: /glassbox grant <path|@folder:<path>|@file:<path>> [ro|rw]"
             base = build_policy(os.getcwd(), read_settings(), scratch=data / "policy-preview")
             try:
-                grant = store.add(sid, parts[1], denied_paths=base.denied, mode=mode, source="command")
+                grant = store.add(sid, target, denied_paths=base.denied, mode=mode, source="command")
             except ValueError as exc:
                 return f"Grant refused: {exc}"
             return f"Granted {grant.path} ({grant.mode}, {grant.kind}) for session {sid}."
@@ -112,8 +116,10 @@ def _slash(raw_args: str, **kwargs) -> str:
         if parts[1].lower() == "all":
             count = store.clear(sid)
             return f"Revoked {count} grant(s) for session {sid}."
-        removed = store.remove(sid, parts[1])
-        return f"Revoked {parts[1]} for session {sid}." if removed else f"No matching grant for {parts[1]} in session {sid}."
+        raw_target = raw_args.split(None, 1)[1] if raw_args.strip().startswith(sub) else " ".join(parts[1:])
+        target, _ = parse_grant_command_args(raw_target)
+        removed = store.remove(sid, target or parts[1])
+        return f"Revoked {target or parts[1]} for session {sid}." if removed else f"No matching grant for {target or parts[1]} in session {sid}."
     return "usage: /glassbox [status|verify|report|profile [cwd]|grant <path> [ro|rw]|grants|revoke <path|all>]"
 
 

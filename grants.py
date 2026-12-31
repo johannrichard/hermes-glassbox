@@ -119,6 +119,48 @@ def validate_grant_path(
     return Grant(path=resolved, mode=mode, kind=kind, added_at=_now_iso(), source=source)
 
 
+def _bare_session_id(value: str) -> str:
+    """Reduce ``session:agent:<agent>:<platform>:<kind>:<id>`` to ``<id>``."""
+    sid = str(value or "").strip()
+    if sid.startswith("session:agent:"):
+        parts = sid.rsplit(":", 1)
+        if len(parts) == 2 and parts[1]:
+            return parts[1]
+    return sid
+
+
+def canonical_session_key(value: str) -> str:
+    """Alias a gateway task id and its bare session id to one storage key.
+
+    The preflight hook receives ``session_id`` (bare ``local-...``), while
+    ``GlassboxEnvironment`` receives ``task_id`` (``session:agent:main:local:dm:...``).
+    Normalizing to the bare id keeps both on the same grant list.
+    """
+    return _bare_session_id(value)
+
+
+def parse_grant_command_args(raw: str) -> tuple[str, str]:
+    """Parse ``/glassbox grant`` arguments, decomposing ``@folder:`` / ``@file:`` refs."""
+    import shlex
+
+    text = (raw or "").strip()
+    if not text:
+        return "", "ro"
+    match = _PATH_REF_RE.search(text)
+    if match:
+        target = _strip_ref_value(match.group("kind"), match.group("value"))
+        tail = text[match.end():].strip().lower()
+        mode = tail.split()[0] if tail and tail.split()[0] in _VALID_MODES else "ro"
+        return target, mode
+    try:
+        parts = shlex.split(text)
+    except ValueError:
+        parts = text.split()
+    if len(parts) >= 2 and parts[-1].lower() in _VALID_MODES:
+        return " ".join(parts[:-1]), parts[-1].lower()
+    return " ".join(parts).strip(), "ro"
+
+
 def grants_fingerprint(grants: Iterable[Grant]) -> str:
     """Stable digest of active session grants for detecting mid-session updates."""
     items = sorted((str(g.path), g.mode, g.kind) for g in grants)
@@ -198,9 +240,17 @@ class GrantStore:
             raise
 
     def list(self, session_id: str) -> tuple[Grant, ...]:
-        if not session_id:
+        key = canonical_session_key(session_id)
+        if not key:
             return ()
-        return self.load().get(session_id, ())
+        grants = self.load().get(key, ())
+        if grants:
+            return tuple(reversed(grants))
+        # Backward compatibility with stores written under the full task id.
+        full = str(session_id or "").strip()
+        if full and full != key:
+            return tuple(reversed(self.load().get(full, ())))
+        return ()
 
     def add(
         self,
@@ -211,37 +261,50 @@ class GrantStore:
         mode: str = "ro",
         source: str = "command",
     ) -> Grant:
-        if not session_id:
+        key = canonical_session_key(session_id)
+        if not key:
             raise ValueError("session_id is required")
         grant = validate_grant_path(raw_path, denied_paths=denied_paths, mode=mode, source=source)
         data = self.load()
-        existing = [g for g in data.get(session_id, ()) if g.path != grant.path]
+        existing = [g for g in data.get(key, ()) if g.path != grant.path]
         existing.append(grant)
-        data[session_id] = tuple(existing)
+        data[key] = tuple(existing)
         self._save(data)
         return grant
 
     def remove(self, session_id: str, raw_path: str | os.PathLike[str]) -> bool:
-        if not session_id:
+        key = canonical_session_key(session_id)
+        if not key:
             return False
         target = Path(os.path.realpath(os.path.expanduser(str(raw_path))))
         data = self.load()
-        current = data.get(session_id, ())
-        kept = tuple(g for g in current if g.path != target)
-        if len(kept) == len(current):
+        removed_any = False
+        for candidate_key in (key, str(session_id or "").strip()):
+            if not candidate_key:
+                continue
+            current = data.get(candidate_key, ())
+            kept = tuple(g for g in current if g.path != target)
+            if len(kept) == len(current):
+                continue
+            removed_any = True
+            if kept:
+                data[candidate_key] = kept
+            else:
+                data.pop(candidate_key, None)
+        if not removed_any:
             return False
-        if kept:
-            data[session_id] = kept
-        else:
-            data.pop(session_id, None)
         self._save(data)
         return True
 
     def clear(self, session_id: str) -> int:
-        if not session_id:
+        key = canonical_session_key(session_id)
+        if not key:
             return 0
         data = self.load()
-        removed = len(data.pop(session_id, ()))
+        removed = len(data.pop(key, ()))
+        full = str(session_id or "").strip()
+        if full and full != key:
+            removed += len(data.pop(full, ()))
         if removed:
             self._save(data)
         return removed

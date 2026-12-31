@@ -170,3 +170,34 @@ def test_auto_grant_from_hook_allows_read_only_for_target_session(tmp_path):
         env_a.cleanup()
         env_b.cleanup()
         shutil.rmtree(shared, ignore_errors=True)
+
+
+def test_grant_added_under_bare_session_id_applies_to_gateway_task_id(tmp_path):
+    import uuid
+    from glassbox.grants import GrantStore
+
+    bare = f"local-{uuid.uuid4().hex}"
+    full = f"session:agent:main:local:dm:{bare}"
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    data = tmp_path / "data"
+    data.mkdir()
+    env = GlassboxEnvironment(
+        workspace=workspace,
+        timeout=20,
+        task_id=full,
+        settings={"audit": True},
+        data_dir=data,
+    )
+    shared = Path.home() / f".glassbox-test-key-{uuid.uuid4().hex[:8]}"
+    shared.mkdir()
+    doc = shared / "hello.txt"
+    doc.write_text("matched", encoding="utf-8")
+    try:
+        GrantStore(data).add(bare, str(shared), denied_paths=env.policy.denied, mode="ro")
+        result = env.execute(f"cat {doc}")
+        assert result["returncode"] == 0 and "matched" in result["output"]
+    finally:
+        env.cleanup()
+        shutil.rmtree(shared, ignore_errors=True)
+        assert GrantStore(data).list(bare) == ()

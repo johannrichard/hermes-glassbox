@@ -24,7 +24,7 @@ from agent.terminal_env_provider import TerminalEnvironmentProvider
 from tools.environments.base import BaseEnvironment
 
 from .audit import AuditLog, extract_denied_paths
-from .grants import GrantStore, grants_fingerprint
+from .grants import GrantStore, canonical_session_key, grants_fingerprint
 from .policy import (
     SECRET_ENV_MARKERS,
     build_policy,
@@ -176,7 +176,7 @@ class GlassboxEnvironment(BaseEnvironment):
 
     # --- Session plumbing -------------------------------------------------
     def _refresh_policy(self, *, force: bool = False) -> None:
-        grants = self._grant_store.list(self.task_id)
+        grants = self._grant_store.list(canonical_session_key(self.task_id))
         fp = grants_fingerprint(grants)
         if not force and fp == self._grants_fingerprint:
             return
@@ -301,7 +301,7 @@ class GlassboxEnvironment(BaseEnvironment):
             return
         self._closed = True
         try:
-            self._grant_store.clear(self.task_id)
+            self._grant_store.clear(canonical_session_key(self.task_id))
         except Exception:
             pass
         try:

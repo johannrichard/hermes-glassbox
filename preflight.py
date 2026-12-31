@@ -103,10 +103,10 @@ def pre_tool_call(tool_name: str = "", args: dict | None = None,
             # built from ~ would disagree with the kernel. Let the kernel decide.
             logger.debug("Glassbox preflight skipped: cwd is not a safe workspace")
             return None
-        from .grants import GrantStore
+        from .grants import GrantStore, canonical_session_key
 
         data = data_dir()
-        sid = str(session_id or task_id or "").strip()
+        sid = canonical_session_key(str(session_id or task_id or "").strip())
         grants = GrantStore(data).list(sid) if sid else ()
         policy = build_policy(
             workspace,

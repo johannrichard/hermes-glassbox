@@ -172,7 +172,7 @@ def test_extract_path_refs_parses_canonical_variants_and_dedupes():
         "Check @file:src/main.py:10-25, "
         '@file:"/tmp/my notes.txt"; '
         "@file:'/tmp/other file.md'! "
-        "@folder: @folder:`/Users/jr/Downloads/access` "
+        "@folder: @folder:`/Users/example/Downloads/shared` "
         "@file:src/main.py? "
         "@diff @url:https://example.com"
     )
@@ -180,7 +180,7 @@ def test_extract_path_refs_parses_canonical_variants_and_dedupes():
         "src/main.py",
         "/tmp/my notes.txt",
         "/tmp/other file.md",
-        "/Users/jr/Downloads/access",
+        "/Users/example/Downloads/shared",
     ]
 
 
@@ -303,3 +303,39 @@ def test_apply_auto_grants_regrants_after_revoke_and_supports_steer(tmp_path):
     assert len(grants) == 1
     assert grants[0].mode == "ro"
     assert grants[0].source == "hook"
+
+
+def test_extract_path_refs_handles_drag_drop_quotes_and_parens():
+    from glassbox.grants import extract_path_refs
+
+    folder_ref = "@folder:'/Users/example/Downloads/my folder'"
+    file_ref = "@file:`/Users/example/Downloads/sample (draft).geojson`"
+    assert extract_path_refs(folder_ref) == ["/Users/example/Downloads/my folder"]
+    assert extract_path_refs(file_ref) == ["/Users/example/Downloads/sample (draft).geojson"]
+
+
+def test_parse_grant_command_args_decomposes_at_refs():
+    from glassbox.grants import parse_grant_command_args
+
+    assert parse_grant_command_args("@folder:`/Users/example/Downloads/shared`") == ("/Users/example/Downloads/shared", "ro")
+    assert parse_grant_command_args("@folder:'/Users/example/Downloads/my folder' rw") == ("/Users/example/Downloads/my folder", "rw")
+    assert parse_grant_command_args("@file:`/Users/example/Downloads/sample (draft).geojson` ro") == (
+        "/Users/example/Downloads/sample (draft).geojson",
+        "ro",
+    )
+    assert parse_grant_command_args('"/Users/example/Downloads/my folder" rw') == ("/Users/example/Downloads/my folder", "rw")
+    assert parse_grant_command_args("/tmp/plain") == ("/tmp/plain", "ro")
+
+
+def test_store_normalizes_session_key_and_bare_session_id(tmp_path):
+    store = GrantStore(tmp_path / "data")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+
+    bare = "local-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    full = f"session:agent:main:local:dm:{bare}"
+
+    store.add(bare, str(shared), denied_paths=(), mode="ro")
+    assert [g.path for g in store.list(full)] == [Path(os.path.realpath(shared))]
+    assert store.remove(full, str(shared)) is True
+    assert store.list(bare) == ()
