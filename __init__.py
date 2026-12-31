@@ -75,8 +75,10 @@ def _slash(raw_args: str, **kwargs) -> str:
         lines.append("PASS" if checks_ok(checks) else "FAIL")
         return "\n".join(lines)
     if sub == "report":
+        from .grants import GrantStore
+
         entries = AuditLog(data, enabled=True).read(limit=0)
-        return render_text(entries, limit=20)
+        return render_text(entries, limit=20, grants=GrantStore(data).load())
     if sub == "profile":
         cwd = parts[1] if len(parts) > 1 else os.getcwd()
         sid = str(kwargs.get("session_id") or kwargs.get("task_id") or "").strip()

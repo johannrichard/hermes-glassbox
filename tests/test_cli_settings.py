@@ -12,3 +12,12 @@ def test_settings_reads_through_the_injected_plugin_getter():
         assert data["audit"] is True
     finally:
         cli.set_config_getter(lambda key, default: default)
+
+
+def test_settings_reads_auto_share_attachments():
+    cli.set_config_getter(lambda key, default: {"auto_share_attachments": True}.get(key, default))
+    try:
+        data = cli.settings()
+        assert data["auto_share_attachments"] is True
+    finally:
+        cli.set_config_getter(lambda key, default: default)

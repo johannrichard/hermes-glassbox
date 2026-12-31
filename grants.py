@@ -83,6 +83,37 @@ def _is_unsafe_grant_root(resolved: Path) -> bool:
     return resolved.parent in {Path("/Users"), Path("/home")}
 
 
+_ALLOWED_HERMES_RO_SUBDIRS = (
+    ("attachments",),
+    ("cache", "documents"),
+    ("cache", "spillover"),
+    ("images",),
+    ("pastes",),
+    ("session-exports",),
+)
+
+
+def _is_allowed_hermes_attachment(resolved: Path, denied_resolved: Path, *, mode: str) -> bool:
+    """Allow read-only single-file grants inside safe ``~/.hermes`` data subdirs.
+
+    Only applies when the matching denied root is ``~/.hermes`` itself. Any more
+    specific deny (for example an explicit ``deny_paths`` entry for a subdir or
+    file), any directory, any symlink escaping the allowlisted subdir, and any
+    ``rw`` request stay refused.
+    """
+    if mode != "ro" or not resolved.is_file():
+        return False
+    home = Path(os.path.realpath(os.path.expanduser("~")))
+    hermes_root = Path(os.path.realpath(str(home / ".hermes")))
+    if denied_resolved != hermes_root:
+        return False
+    for parts in _ALLOWED_HERMES_RO_SUBDIRS:
+        allowed_root = Path(os.path.realpath(str(hermes_root.joinpath(*parts))))
+        if _is_relative_to(resolved, allowed_root) and resolved != allowed_root:
+            return True
+    return False
+
+
 def validate_grant_path(
     raw_path: str | os.PathLike[str],
     *,
@@ -112,6 +143,8 @@ def validate_grant_path(
     for denied in denied_paths:
         denied_resolved = Path(os.path.realpath(str(denied)))
         if _is_relative_to(resolved, denied_resolved):
+            if _is_allowed_hermes_attachment(resolved, denied_resolved, mode=mode):
+                continue
             raise ValueError(f"Grant path is inside denied root {denied_resolved}: {resolved}")
     if not resolved.exists():
         raise ValueError(f"Grant target does not exist: {resolved}")

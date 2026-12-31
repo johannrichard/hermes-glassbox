@@ -339,3 +339,70 @@ def test_store_normalizes_session_key_and_bare_session_id(tmp_path):
     assert [g.path for g in store.list(full)] == [Path(os.path.realpath(shared))]
     assert store.remove(full, str(shared)) is True
     assert store.list(bare) == ()
+
+
+def test_validate_grant_path_allows_ro_single_file_in_hermes_data_subdirs(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    denied = _denied_defaults(tmp_path)
+
+    subdirs = (
+        ("attachments",),
+        ("cache", "documents"),
+        ("cache", "spillover"),
+        ("images",),
+        ("pastes",),
+        ("session-exports",),
+    )
+    for parts in subdirs:
+        root = home / ".hermes"
+        folder = root.joinpath(*parts)
+        folder.mkdir(parents=True, exist_ok=True)
+        doc = folder / "sample.txt"
+        doc.write_text("ok", encoding="utf-8")
+
+        grant = validate_grant_path(str(doc), denied_paths=denied, mode="ro", source="command")
+        assert grant.path == Path(os.path.realpath(doc))
+        assert grant.kind == "file"
+        assert grant.mode == "ro"
+
+        # rw, directories, and explicit subdir denies stay refused.
+        with pytest.raises(ValueError):
+            validate_grant_path(str(doc), denied_paths=denied, mode="rw", source="command")
+        with pytest.raises(ValueError):
+            validate_grant_path(str(folder), denied_paths=denied, mode="ro", source="command")
+        with pytest.raises(ValueError):
+            validate_grant_path(str(doc), denied_paths=(*denied, folder), mode="ro", source="command")
+
+    # Other files and symlink escapes out of allowlisted subdirs stay refused.
+    other = home / ".hermes" / "config.yaml"
+    other.write_text("secret: true", encoding="utf-8")
+    escape = home / ".hermes" / "attachments" / "escape.yaml"
+    escape.symlink_to(other)
+    with pytest.raises(ValueError):
+        validate_grant_path(str(other), denied_paths=denied, mode="ro", source="command")
+    with pytest.raises(ValueError):
+        validate_grant_path(str(escape), denied_paths=denied, mode="ro", source="command")
+
+
+def test_handlers_report_includes_all_current_grants(tmp_path):
+    pytest.importorskip("agent.terminal_env_provider")
+    import json
+    from glassbox.handlers import report
+
+    data_dir = tmp_path / "data"
+    shared_a = tmp_path / "a"
+    shared_b = tmp_path / "b"
+    shared_a.mkdir()
+    shared_b.mkdir()
+    store = GrantStore(data_dir)
+    store.add("session-a", str(shared_a), denied_paths=(), mode="ro", source="command")
+    store.add("session-b", str(shared_b), denied_paths=(), mode="rw", source="command")
+
+    all_payload = json.loads(report({}, data_dir=data_dir))
+    assert set(all_payload["grants"].keys()) == {"session-a", "session-b"}
+    assert all_payload["grants"]["session-a"][0]["path"] == os.path.realpath(shared_a)
+    assert all_payload["grants"]["session-b"][0]["mode"] == "rw"
+
+    one_payload = json.loads(report({"session_id": "session-a"}, data_dir=data_dir))
+    assert list(one_payload["grants"].keys()) == ["session-a"]

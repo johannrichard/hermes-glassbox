@@ -46,6 +46,10 @@ def _under(path: Path, roots: tuple[Path, ...] | Path) -> bool:
 
 def is_blocked(path: Path, policy: SandboxPolicy, *, write: bool) -> bool:
     """True when *path* falls outside the same roots the Seatbelt profile allows."""
+    # An exact-file ro grant is emitted after ancestor denies (e.g. ~/.hermes),
+    # while an explicit deny on the file itself is re-emitted after the allow.
+    if not write and path in policy._grant_read_files:
+        return path in policy.denied
     if _under(path, policy.denied):
         return True
     if write:

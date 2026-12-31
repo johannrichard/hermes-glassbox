@@ -143,8 +143,8 @@ denied paths, and never downgrades an existing `rw` grant.
 ```bash
 hermes glassbox status            # platform, Seatbelt, active backend, audit counts
 hermes glassbox verify            # containment self-test
-hermes glassbox report            # text audit
-hermes glassbox report --html --open   # self-contained visual timeline
+hermes glassbox report            # text audit and current session grants
+hermes glassbox report --html --open   # visual timeline and current grants
 hermes glassbox profile           # exact generated Seatbelt profile
 hermes glassbox demo              # allowed vs blocked demonstration
 hermes glassbox clear             # delete this profile's audit log
@@ -166,9 +166,16 @@ Session grants apply only to the current session, update `profile.sb` on the nex
 command, and clear on session cleanup. Single-file grants use Seatbelt `literal`
 rules; folders use `subpath` rules.
 
+One exception applies to `~/.hermes`: Glassbox accepts read-only grants for
+individual files inside `~/.hermes/attachments/`, `~/.hermes/cache/documents/`,
+`~/.hermes/cache/spillover/`, `~/.hermes/images/`, `~/.hermes/pastes/`, and
+`~/.hermes/session-exports/`. Directories (including those roots), `rw`
+requests, symlinks escaping them, other files under `~/.hermes`, and explicit
+`deny_paths` entries remain refused.
+
 The agent also gets three tools:
 
-- **`glassbox_report`** — commands, exit codes, blocked paths, network blocks.
+- **`glassbox_report`** — commands, exit codes, blocked paths, network blocks, and current session grants.
 - **`glassbox_policy`** — the active policy and exact profile for a directory (accepts optional `session_id` to include session grants).
 - **`glassbox_verify`** — the self-test, as structured JSON.
 

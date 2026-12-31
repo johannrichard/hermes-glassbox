@@ -81,3 +81,30 @@ def test_session_grants_allow_read_or_write_in_preflight(tmp_path):
 
     policy_other = build_policy(workspace, {}, scratch=tmp_path / "scratch", session_grants=())
     assert is_blocked(target, policy_other, write=False)
+
+
+def test_preflight_allows_ro_file_grant_under_ancestor_denied_hermes(tmp_path, monkeypatch):
+    import os
+    from glassbox.grants import Grant
+
+    home = tmp_path / "home"
+    attachments = home / ".hermes" / "attachments"
+    attachments.mkdir(parents=True)
+    doc = attachments / "sample.gpx"
+    doc.write_text("<gpx/>", encoding="utf-8")
+    sibling = home / ".hermes" / "config.yaml"
+    monkeypatch.setenv("HOME", str(home))
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+
+    grant = Grant(
+        path=Path(os.path.realpath(doc)),
+        mode="ro",
+        kind="file",
+        added_at="2026-12-31T00:00:00+00:00",
+        source="command",
+    )
+    policy = build_policy(workspace, {}, scratch=tmp_path / "scratch", session_grants=(grant,))
+    assert not is_blocked(grant.path, policy, write=False)
+    assert is_blocked(grant.path, policy, write=True)
+    assert is_blocked(sibling, policy, write=False)
