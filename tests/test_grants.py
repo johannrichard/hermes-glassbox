@@ -495,3 +495,59 @@ def test_register_wires_session_lifecycle_hooks_and_clears_grants(tmp_path, monk
 
     # Unrelated sessions stay intact.
     assert len(store.list("keep-s")) == 1
+
+
+
+def test_pre_llm_call_returns_context_only_for_newly_added_auto_grants(tmp_path, monkeypatch):
+    pytest.importorskip("agent.terminal_env_provider")
+    import importlib.util
+    from glassbox import cli
+
+    init_path = Path(__file__).resolve().parents[1] / "__init__.py"
+    spec = importlib.util.spec_from_file_location("glassbox._plugin_ctx_test", init_path)
+    assert spec is not None and spec.loader is not None
+    glassbox = importlib.util.module_from_spec(spec)
+    glassbox.__package__ = "glassbox"
+    spec.loader.exec_module(glassbox)
+
+    data_dir = tmp_path / "data"
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    monkeypatch.setattr(cli, "data_dir", lambda: data_dir)
+
+    hooks: dict[str, object] = {}
+
+    class FakeCtx:
+        def get_config(self, key, default=None):
+            if key == "auto_share_attachments":
+                return True
+            return default
+
+        def register_terminal_environment_provider(self, provider):
+            pass
+
+        def register_hook(self, name, fn):
+            hooks[name] = fn
+
+        def register_tool(self, **kwargs):
+            pass
+
+        def register_command(self, *args, **kwargs):
+            pass
+
+        def register_cli_command(self, **kwargs):
+            pass
+
+        def register_skill(self, *args, **kwargs):
+            pass
+
+    glassbox.register(FakeCtx())
+    msg = f"Inspect @folder:'{shared}'"
+    first = hooks["pre_llm_call"](session_id="ctx-s", user_message=msg)
+    assert isinstance(first, dict) and "context" in first
+    assert str(Path(os.path.realpath(shared))) in first["context"]
+    assert "read-only (ro)" in first["context"]
+
+    # Re-referencing an already-granted path returns None (no repeated notice).
+    second = hooks["pre_llm_call"](session_id="ctx-s", user_message=msg)
+    assert second is None

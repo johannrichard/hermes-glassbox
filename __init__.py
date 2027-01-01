@@ -143,16 +143,16 @@ def register(ctx) -> None:
     _prune_stale_sandboxes(data)
 
     provider = GlassboxProvider(settings=read_settings, data_dir=data)
-    def _auto_grant_from_message(sid: str, message: object) -> None:
+    def _auto_grant_from_message(sid: str, message: object) -> tuple[object, ...]:
         try:
             cfg = read_settings()
             if not cfg.get("auto_share_attachments", False):
-                return
+                return ()
             from .grants import apply_auto_grants
             from .policy import build_policy
 
             base = build_policy(os.getcwd(), cfg, scratch=data / "policy-preview")
-            apply_auto_grants(
+            return apply_auto_grants(
                 data_dir=data,
                 session_id=sid,
                 user_message=message,
@@ -161,11 +161,20 @@ def register(ctx) -> None:
             )
         except Exception:
             logger.debug("Glassbox auto-grant hook failed", exc_info=True)
+            return ()
 
     def _pre_llm_call(session_id: str = "", task_id: str = "", user_message: object = "", **_: object):
         sid = str(task_id or session_id or "").strip()
-        _auto_grant_from_message(sid, user_message)
-        return None
+        added = _auto_grant_from_message(sid, user_message)
+        if not added:
+            return None
+        paths = ", ".join(str(g.path) for g in added)
+        return {
+            "context": (
+                f"[Glassbox auto-granted read-only (ro) access for this session: {paths}. "
+                "Write access requires /glassbox grant <path> rw.]"
+            )
+        }
 
     def _on_steer_drained(session_id: str = "", text: object = "", **_: object):
         sid = str(session_id or "").strip()

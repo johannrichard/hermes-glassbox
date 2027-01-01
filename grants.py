@@ -421,7 +421,7 @@ def apply_auto_grants(
 
         denied_paths = build_policy(Path.cwd(), {}).denied
     store = GrantStore(data_dir)
-    existing_rw = {g.path for g in store.list(session_id) if g.mode == "rw"}
+    existing_paths = {g.path for g in store.list(session_id)}
     added: list[Grant] = []
     for ref in refs:
         try:
@@ -429,13 +429,14 @@ def apply_auto_grants(
         except ValueError as exc:
             logger.info("Glassbox skipped auto-grant ref %r: %s", ref, exc)
             continue
-        if candidate.path in existing_rw:
+        if candidate.path in existing_paths:
             continue
         try:
             grant = store.add(session_id, candidate.path, denied_paths=denied_paths, mode="ro", source="hook")
         except ValueError as exc:
             logger.info("Glassbox skipped auto-grant ref %r: %s", ref, exc)
             continue
+        existing_paths.add(grant.path)
         added.append(grant)
     return tuple(added)
 
