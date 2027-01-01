@@ -26,6 +26,7 @@ provides_hooks:
   - on_steer_drained
   - on_session_delete
   - on_session_reset
+  - subagent_start
 config_schema:
   network:
     type: bool
@@ -73,3 +74,11 @@ config_schema:
       When on, @folder: and @file: references in user messages (via pre_llm_call
       and on_steer_drained) and paths passed via create_environment(granted_paths=...)
       are granted read-only automatically after safety validation.
+  inherit_parent_grants:
+    type: bool
+    default: false
+    label: Inherit parent session grants in subagents
+    description: >-
+      When on, subagents spawned via delegate_task copy the parent session's active
+      grants (preserving ro/rw mode, recorded with source="parent") on subagent_start
+      after safety validation.

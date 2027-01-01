@@ -166,6 +166,11 @@ Session grants apply only to the current session, update `profile.sb` on the nex
 command. Grants survive environment teardown (such as graceful gateway restarts and idle reaping) and clear on `/glassbox revoke`, session delete, or session reset. Single-file grants use Seatbelt `literal`
 rules; folders use `subpath` rules.
 
+Subagents start with their own session id and do not inherit parent grants by
+default. Set `inherit_parent_grants: true` (default `false`) to copy the parent
+session's active grants (preserving `ro`/`rw` mode, recorded with
+`source="parent"`) when `subagent_start` fires.
+
 One exception applies to `~/.hermes`: Glassbox accepts read-only grants for
 individual files inside `~/.hermes/attachments/`, `~/.hermes/cache/documents/`,
 `~/.hermes/cache/spillover/`, `~/.hermes/images/`, `~/.hermes/pastes/`, and

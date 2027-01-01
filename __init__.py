@@ -219,8 +219,34 @@ def register(ctx) -> None:
             logger.debug("Glassbox on_session_reset hook failed", exc_info=True)
         return None
 
+    def _on_subagent_start(
+        parent_session_id: str = "",
+        child_session_id: str = "",
+        **_: object,
+    ):
+        try:
+            cfg = read_settings()
+            if not cfg.get("inherit_parent_grants", False):
+                return None
+            from .grants import inherit_grants
+            from .policy import build_policy
+
+            base = build_policy(os.getcwd(), cfg, scratch=data / "policy-preview")
+            added = inherit_grants(
+                data,
+                parent_session_id=str(parent_session_id or "").strip(),
+                child_session_id=str(child_session_id or "").strip(),
+                denied_paths=base.denied,
+            )
+            if added:
+                logger.debug("Glassbox inherited %d parent grant(s) for subagent", len(added))
+        except Exception:
+            logger.debug("Glassbox subagent_start hook failed", exc_info=True)
+        return None
+
     ctx.register_hook("on_session_delete", _on_session_delete)
     ctx.register_hook("on_session_reset", _on_session_reset)
+    ctx.register_hook("subagent_start", _on_subagent_start)
 
     def _report_tool(args, **kwargs):
         # The audit's session id is the terminal task id, not the chat session id;

@@ -28,6 +28,7 @@ _SETTINGS_DEFAULTS = {
     "deny_paths": [],
     "audit": True,
     "auto_share_attachments": False,
+    "inherit_parent_grants": False,
 }
 
 

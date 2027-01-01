@@ -20,7 +20,7 @@ from typing import Any, Iterable, Mapping
 
 _VALID_MODES = frozenset({"ro", "rw"})
 _VALID_KINDS = frozenset({"file", "dir"})
-_VALID_SOURCES = frozenset({"command", "kwarg", "hook"})
+_VALID_SOURCES = frozenset({"command", "kwarg", "hook", "parent"})
 logger = logging.getLogger(__name__)
 
 # Mirrors agent/context_references.py REFERENCE_PATTERN / _FILE_VALUE_PATTERN.
@@ -468,3 +468,50 @@ def clear_deleted_sessions(
         seen.add(sid)
         removed += store.clear(sid)
     return removed
+
+
+
+def inherit_grants(
+    data_dir: Path | str,
+    *,
+    parent_session_id: str,
+    child_session_id: str,
+    denied_paths: Iterable[Path] | None = None,
+) -> tuple[Grant, ...]:
+    """Copy active validated grants from ``parent_session_id`` to ``child_session_id``.
+
+    Preserves each grant's ``ro``/``rw`` mode and records ``source="parent"``.
+    Never overwrites an existing child grant and skips paths that no longer pass
+    validation against ``denied_paths``.
+    """
+    parent_key = canonical_session_key(parent_session_id)
+    child_key = canonical_session_key(child_session_id)
+    if not parent_key or not child_key or parent_key == child_key:
+        return ()
+    store = GrantStore(data_dir)
+    parent_grants = store.list(parent_key)
+    if not parent_grants:
+        return ()
+    if denied_paths is None:
+        from .policy import build_policy
+
+        denied_paths = build_policy(Path.cwd(), {}).denied
+    existing_paths = {g.path for g in store.list(child_key)}
+    added: list[Grant] = []
+    for grant in parent_grants:
+        if grant.path in existing_paths:
+            continue
+        try:
+            inherited = store.add(
+                child_key,
+                grant.path,
+                denied_paths=denied_paths,
+                mode=grant.mode,
+                source="parent",
+            )
+        except ValueError as exc:
+            logger.info("Glassbox skipped inherited grant %s: %s", grant.path, exc)
+            continue
+        existing_paths.add(inherited.path)
+        added.append(inherited)
+    return tuple(added)

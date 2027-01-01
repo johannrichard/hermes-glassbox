@@ -551,3 +551,38 @@ def test_pre_llm_call_returns_context_only_for_newly_added_auto_grants(tmp_path,
     # Re-referencing an already-granted path returns None (no repeated notice).
     second = hooks["pre_llm_call"](session_id="ctx-s", user_message=msg)
     assert second is None
+
+
+
+def test_inherit_grants_copies_parent_grants_and_skips_existing(tmp_path):
+    from glassbox.grants import inherit_grants
+
+    data_dir = tmp_path / "data"
+    shared_ro = tmp_path / "shared-ro"
+    shared_rw = tmp_path / "shared-rw"
+    shared_ro.mkdir()
+    shared_rw.mkdir()
+    store = GrantStore(data_dir)
+    store.add("parent-s", str(shared_ro), denied_paths=(), mode="ro", source="command")
+    store.add("parent-s", str(shared_rw), denied_paths=(), mode="rw", source="command")
+    # Child already has shared_ro as rw; inheritance must not overwrite it.
+    store.add("child-s", str(shared_ro), denied_paths=(), mode="rw", source="command")
+
+    added = inherit_grants(
+        data_dir,
+        parent_session_id="session:agent:main:local:dm:parent-s",
+        child_session_id="child-s",
+        denied_paths=(),
+    )
+    assert [g.path for g in added] == [Path(os.path.realpath(shared_rw))]
+    assert added[0].mode == "rw"
+    assert added[0].source == "parent"
+
+    by_path = {g.path: g for g in store.list("child-s")}
+    assert by_path[Path(os.path.realpath(shared_ro))].mode == "rw"
+    assert by_path[Path(os.path.realpath(shared_ro))].source == "command"
+    assert by_path[Path(os.path.realpath(shared_rw))].mode == "rw"
+    assert by_path[Path(os.path.realpath(shared_rw))].source == "parent"
+
+    # Same session id is a no-op.
+    assert inherit_grants(data_dir, parent_session_id="parent-s", child_session_id="parent-s", denied_paths=()) == ()

@@ -42,7 +42,10 @@ same path or try to copy the file somewhere else to get around it.
    references in user messages read-only for the session via `pre_llm_call` and
    `on_steer_drained`. Expansion footers, fenced code blocks, unsafe roots, and denied
    paths stay blocked, and existing `rw` grants keep `rw`.
-7. Changing settings or session grants takes effect on the next command.
+7. Set `inherit_parent_grants: true` (default `false`) to copy the parent session's
+   active grants (preserving `ro`/`rw` mode, `source="parent"`) into subagents on
+   `subagent_start`.
+8. Changing settings or session grants takes effect on the next command.
 
 ## Verifying the sandbox
 

@@ -21,3 +21,15 @@ def test_settings_reads_auto_share_attachments():
         assert data["auto_share_attachments"] is True
     finally:
         cli.set_config_getter(lambda key, default: default)
+
+
+
+def test_settings_reads_inherit_parent_grants():
+    from glassbox import cli
+
+    assert cli._SETTINGS_DEFAULTS["inherit_parent_grants"] is False
+    cli.set_config_getter(lambda key, default=None: True if key == "inherit_parent_grants" else default)
+    try:
+        assert cli.settings()["inherit_parent_grants"] is True
+    finally:
+        cli.set_config_getter(None)
