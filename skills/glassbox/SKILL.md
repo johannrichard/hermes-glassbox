@@ -34,7 +34,7 @@ same path or try to copy the file somewhere else to get around it.
 4. For temporary access during one session, ask the user to grant it:
    - `/glassbox grant <path> [ro|rw]` (defaults to `ro`; single files use `literal`, folders use `subpath`).
    - `/glassbox grants` lists active grants for this session.
-   - `/glassbox revoke <path|all>` removes them; cleanup clears all session grants.
+   - `/glassbox revoke <path|all>` removes them; session delete and reset clear them. Grants survive environment teardown (graceful gateway restarts, idle reaping).
 5. For persistent access across sessions, ask the user to add an explicit allowance:
    `hermes config set plugins.entries.glassbox.settings.read_paths '["~/path"]'`
    (or `write_paths`). Do not edit the generated profile.

@@ -162,7 +162,7 @@ def test_create_environment_auto_share_attachments_setting(tmp_path):
         assert grants[0].source == "kwarg"
     finally:
         env_on.cleanup()
-        assert GrantStore(data_dir).list("s-on") == ()
+        assert [g.path for g in GrantStore(data_dir).list("s-on")] == [Path(os.path.realpath(shared))]
 
 
 def test_extract_path_refs_parses_canonical_variants_and_dedupes():

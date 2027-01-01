@@ -301,10 +301,6 @@ class GlassboxEnvironment(BaseEnvironment):
             return
         self._closed = True
         try:
-            self._grant_store.clear(canonical_session_key(self.task_id))
-        except Exception:
-            pass
-        try:
             shutil.rmtree(self.run_dir, ignore_errors=True)
         except Exception:
             pass

@@ -163,7 +163,7 @@ Inside a session:
 ```
 
 Session grants apply only to the current session, update `profile.sb` on the next
-command, and clear on session cleanup. Single-file grants use Seatbelt `literal`
+command. Grants survive environment teardown (such as graceful gateway restarts and idle reaping) and clear on `/glassbox revoke`, session delete, or session reset. Single-file grants use Seatbelt `literal`
 rules; folders use `subpath` rules.
 
 One exception applies to `~/.hermes`: Glassbox accepts read-only grants for
